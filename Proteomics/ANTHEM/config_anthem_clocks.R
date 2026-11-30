@@ -58,7 +58,7 @@ config <- list(
   clock_reference_medians_file = NULL,
   clock_reference_medians_id_col = NULL,
   clock_reference_medians_value_col = NULL,
-  clock_absent_protein_fill = "cohort_panel_median",
+  clock_absent_protein_fill = "zero",
   clock_knn_k = 10,
   clock_knn_scale = TRUE,
   clock_knn_weighted = TRUE,

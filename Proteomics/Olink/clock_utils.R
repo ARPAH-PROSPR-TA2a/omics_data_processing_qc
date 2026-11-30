@@ -304,7 +304,7 @@ prepare_clock_matrix <- function(mat, required, clock_name,
                                  aliases = NULL,
                                  reference_medians = numeric(0),
                                  strategy = "neutral_fill",
-                                 absent_fill = "cohort_panel_median",
+                                 absent_fill = "zero",
                                  knn_k = 10, knn_scale = TRUE, knn_weighted = TRUE,
                                  keep_native_missing = FALSE,
                                  fill_assumption = "") {
@@ -340,31 +340,30 @@ prepare_clock_matrix <- function(mat, required, clock_name,
                 filled = FALSE,
                 value_after = NA_real_)
   } else {
-    panel_median <- stats::median(as.numeric(mat), na.rm = TRUE)
-    if (!is.finite(panel_median)) panel_median <- 0
-
     # Proteins absent from the panel cannot be KNN-imputed; use an explicit fill.
+    # "zero" gives that protein no weight in the score: 0 * beta = 0 for a linear
+    # score, and exp(0) = 1 for the raw-NPX hazard models (Geominne/Kuo).
     if (length(missing_entirely) > 0) {
       for (p in missing_entirely) {
         key <- clock_feature_key(p)
         if (key %in% names(reference_medians)) {
           fill_value <- unname(reference_medians[key])
           method_p <- "reference_median"
-        } else if (identical(absent_fill, "zero_after_zscore")) {
-          fill_value <- 0
-          method_p <- "zero_after_zscore"
         } else if (identical(absent_fill, "none")) {
           fill_value <- NA_real_
           method_p <- "none"
         } else {
-          fill_value <- panel_median
-          method_p <- "cohort_panel_median"
+          fill_value <- 0
+          method_p <- "zero"
         }
         out[, p] <- fill_value
+        idx <- cbind(seq_len(nrow(out)), match(p, colnames(out)))
         if (!is.na(fill_value)) {
-          idx <- cbind(seq_len(nrow(out)), match(p, colnames(out)))
           add_details(idx, status = "missing_entirely", method = method_p,
                       filled = TRUE, value_after = rep(fill_value, nrow(out)))
+        } else {
+          add_details(idx, status = "missing_entirely", method = method_p,
+                      filled = FALSE, value_after = NA_real_)
         }
       }
     }
@@ -384,10 +383,12 @@ prepare_clock_matrix <- function(mat, required, clock_name,
       for (p in unique(rem_idx[, 2])) {
         rows <- rem_idx[rem_idx[, 2] == p, , drop = FALSE]
         med <- stats::median(out[, p], na.rm = TRUE)
+        # "none" leaves entirely absent proteins as NA; do not force a fill.
+        if (!is.finite(med) && colnames(out)[p] %in% missing_entirely) next
         method_p <- "protein_median_fallback"
         if (!is.finite(med)) {
-          med <- panel_median
-          method_p <- "cohort_panel_median_fallback"
+          med <- 0
+          method_p <- "zero_fallback"
         }
         out[rows] <- med
         add_details(rows, status = "knn_unfilled_fallback", method = method_p,

@@ -84,7 +84,7 @@ config <- list(
   clock_reference_medians_file = NULL, # optional CSV/parquet: Assay/feature + median/value
   clock_reference_medians_id_col = NULL,
   clock_reference_medians_value_col = NULL,
-  clock_absent_protein_fill = "cohort_panel_median", # when no reference median exists
+  clock_absent_protein_fill = "zero", # entirely absent protein: 0 (neutral, no score contribution)
   clock_knn_k = 10,                 # KNN k for partially missing clock proteins
   clock_knn_scale = TRUE,
   clock_knn_weighted = TRUE,

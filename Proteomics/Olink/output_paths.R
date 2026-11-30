@@ -24,7 +24,6 @@ resolve_output_paths <- function(config, trial_token = NULL) {
   share_root <- file.path(root, paste0("qc_share_", token))
 
   private_analysis_ready <- file.path(private_root, "analysis_ready")
-  private_clocks <- file.path(private_analysis_ready, "clocks")
   private_qc_details <- file.path(private_root, "qc_details")
   private_sample_qc_details <- file.path(private_qc_details, "sample_qc_details")
   private_imputation_details <- file.path(private_qc_details, "imputation_details")
@@ -50,7 +49,6 @@ resolve_output_paths <- function(config, trial_token = NULL) {
     private_root = private_root,
     share_root = share_root,
     private_analysis_ready = private_analysis_ready,
-    private_clocks = private_clocks,
     private_qc_details = private_qc_details,
     private_sample_qc_details = private_sample_qc_details,
     private_imputation_details = private_imputation_details,

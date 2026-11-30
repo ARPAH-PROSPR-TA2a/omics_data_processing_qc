@@ -94,7 +94,7 @@ High-level flow (`Main.R`):
 - **Sample metadata:** loads Sample ID + Age joined by normalized Sample ID (handles variants like `OKC001 - Pre` vs `OKC001-Pre`); no subject_id, birth dates, or sample dates.
 - **Matrix builders:** build samples × Assay matrices from long assay/SAMPLE rows for `clocks_value_col` (default `config$value_col`), preserving `NA` so downstream preprocessing chooses the fill strategy.
 - **Feature alignment:** `match_feature_names()` / `align_clock_features()` map required predictors to available Assay names case-insensitively with optional aliases.
-- **Missing-feature policy:** `prepare_clock_matrix()` implements partially missing → KNN; entirely absent → reference median, `zero_after_zscore`, or cohort panel median; `keep_native_missing = TRUE` → `NA` for XGBoost native handling. The strict strategy exists for sensitivity analyses only.
+- **Missing-feature policy:** `prepare_clock_matrix()` implements partially missing → KNN; entirely absent → `clock_absent_protein_fill = "zero"` (or an external reference median when supplied for raw-scale clocks); `keep_native_missing = TRUE` → `NA` for XGBoost native handling. For z-scored clocks (Garst), the absent protein is set to `0` at the scaling step, not filled with a raw NPX value: a constant column has `SD = 0`, so `(x - mean) / SD` is undefined, and the standardized value is set directly to the neutral `0`. The strict strategy exists for sensitivity analyses only.
 - **Reporting:** `write_coverage_report()`, `write_clock_imputation_details()`, `write_clock_definitions()`, and Age-vs-clock plots. No manifest files are produced.
 - **Interpretation helpers:** `add_age_difference()` computes `clock − Age`; `age_adjusted_residual()` computes within-cohort `lm(score ~ Age)` residuals for Garst scores.
 
@@ -109,7 +109,7 @@ Orchestrates configured clocks with vendored local assets under `Code/Olink_Cloc
 
 Clock-specific notes:
 
-- **Geominne OrganAge:** local coefficients; Bladder excluded; gen1 hazard-like, gen2 years via Gompertz conversion with cohort mean Age. Missing proteins use reference/cohort median fallback.
+- **Geominne OrganAge:** local coefficients; Bladder excluded; gen1 hazard-like, gen2 years via Gompertz conversion with cohort mean Age. Missing proteins use the zero fill (or a supplied reference median).
 - **Kuo PAC:** vendored Age + 128-predictor function. Missing predictors (e.g. `adamts16`, `itga2`, `klk3` in the ANTHEM fixture) are filled neutrally and reported.
 - **Garst ProtFI/ProtMort:** vendored ProtBiom. KNN for partially missing proteins, z-score preprocessing by default, zero-fill after z-scoring for absent proteins. Raw scores are primary; age residuals are exploratory.
 - **ProtPhenoAge:** vendored XGBoost model + Python script. Missing features stay `NA` for learned default branches; RINT is applied per protein. The transient Python input/output files are created with `tempfile()` and deleted after the run; no preprocessed input copy is written to outputs.

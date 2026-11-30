@@ -73,7 +73,7 @@ By default, quantitative QC and PCA use rows where `AssayType == assay_keep` (de
 - **Analysis-ready imputation (default ON):** `impute_analysis_ready_matrix = TRUE`, `analysis_impute_method = "knn"`, `analysis_impute_k = 10`, `analysis_impute_scale = TRUE`, `analysis_impute_weighted = TRUE`. Exactly one dataset is written: `Olink_analysis_ready.csv`.
 - **Proteomic clocks (optional, pretrained):** `run_clocks`, `sample_meta_file`, `sample_meta_id_col`, `sample_meta_age_col`, `protein_meta_file`, `clocks_value_col`, per-clock toggles (`clock_geominne_organage`, `clock_kuo_pac`, `clock_garst_protfi`, `clock_protphenoage`), plus:
   - `python_bin`, `garst_impute_k`, `garst_scale`, `clock_protein_aliases`
-  - Missing-feature strategy: `clock_missing_feature_strategy = "neutral_fill"` (default; `"strict"` available), `clock_reference_medians_file` (optional external reference medians), `clock_absent_protein_fill = "cohort_panel_median"`, `clock_knn_k`, `clock_knn_scale`, `clock_knn_weighted`
+  - Missing-feature strategy: `clock_missing_feature_strategy = "neutral_fill"` (default; `"strict"` available), `clock_reference_medians_file` (optional external reference medians), `clock_absent_protein_fill = "zero"`, `clock_knn_k`, `clock_knn_scale`, `clock_knn_weighted`
   - Shareable plots: `clock_create_plots = TRUE`
 
 ## Quantitative QC gate and rerun workflow
@@ -201,10 +201,10 @@ When `config$run_clocks = TRUE` and quantitative QC has **passed**, the pipeline
 Clocks do **not** hard-fail when one or a few predictors are missing. Behavior is explicit and reported in the shareable `<trial>_olink_clock_imputation_summary.csv` and private `<clock>_clock_imputation_details.csv` / `<clock>_clock_imputation_summary.csv` files. The shareable summaries include `n_proteins_required` and `n_proteins_in_panel` for each clock:
 
 - **Partially missing proteins:** KNN across analysis-eligible samples (`clock_knn_k`, scaled/weighted by default).
-- **Proteins absent from the panel:** use `clock_reference_medians_file` when provided; otherwise `clock_absent_protein_fill = "cohort_panel_median"` (cohort-wide median on the selected value scale) as a documented pragmatic neutral fill. For z-scored linear scores (Garst when `garst_scale = TRUE`), absent proteins are set to 0 after z-scoring, exactly neutral for the score.
+- **Proteins absent from the panel:** `clock_absent_protein_fill = "zero"` (default). A zero contributes nothing to the score. For z-scored linear scores (Garst when `garst_scale = TRUE`), the absent protein is **set to 0 at the scaling step**, not filled with a raw value first: a constant column has `SD = 0`, so `(x - mean) / SD` is undefined, and the standardized value is set directly to the neutral `0` (`0 × β = 0`). For the raw-NPX hazard models (Geominne, Kuo), the raw value is set to `0`, so the protein's hazard multiplier is `exp(0) = 1` (no effect). If `clock_reference_medians_file` is supplied, those medians are used instead for the raw-scale clocks.
 - **ProtPhenoAge:** **no imputation by design.** Missing model features remain `NA` so the vendored XGBoost model uses its learned missing/default split direction. The transient Python input file is created in the R temp directory and deleted after the model call; no preprocessed input copy appears in outputs.
-- **Geominne:** never dropped for missing proteins; cohort/reference median fallback is used and documented.
-- **Kuo PAC:** estimates are still produced when one/few of the 128 predictors are absent; fills are reported as assumptions, not measured values.
+- **Geominne:** never dropped for missing proteins; absent predictors get the zero fill described above (or the supplied reference median).
+- **Kuo PAC:** estimates are still produced when one/few of the 128 predictors are absent; zero-filled predictors contribute `exp(0) = 1` and are reported as assumptions, not measured values.
 - `clock_missing_feature_strategy = "strict"` is available for sensitivity analyses, but is not the default.
 
 ### Supported clocks (vendored, pretrained)

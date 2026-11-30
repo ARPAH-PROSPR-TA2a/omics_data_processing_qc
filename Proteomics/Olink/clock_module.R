@@ -79,12 +79,11 @@ geominne_convert_gen2_to_years <- function(gen2_predicted, avg_baseline_age) {
   lapply(gen2_predicted, function(x) (x - avg_log_mort_hazard) / GOMPERTZ_SLOPE - GOMPERTZ_INTERCEPT)
 }
 
-run_geominne_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
+run_geominne_clock <- function(sample_assay_mat, age_df, details_dir,
                                imputation_dir, paths, value_col,
                                aliases = NULL, reference_medians = numeric(0),
-                               strategy = "neutral_fill", absent_fill = "cohort_panel_median",
+                               strategy = "neutral_fill", absent_fill = "zero",
                                knn_k = 10, knn_scale = TRUE, knn_weighted = TRUE) {
-  ensure_dir(results_dir)
   ensure_dir(details_dir)
   ensure_dir(imputation_dir)
   clear_stale_clock_errors(details_dir)
@@ -115,8 +114,8 @@ run_geominne_clock <- function(sample_assay_mat, age_df, results_dir, details_di
     knn_k = knn_k, knn_scale = knn_scale, knn_weighted = knn_weighted,
     fill_assumption = paste0(
       "Partially missing proteins: KNN across analysis-eligible samples. ",
-      "Proteins absent from panel: external reference median when supplied; otherwise ",
-      "cohort-wide panel median on the selected value scale as a pragmatic, non-protein-specific neutral fill. ",
+      "Proteins absent from panel: external reference median when supplied; otherwise set to 0 ",
+      "(no contribution to the linear predictor; exp(0) = 1 on the hazard scale). ",
       "Gen1 is a hazard-scale prediction, not age; fills are exploratory for gen1."
     )
   )
@@ -201,12 +200,11 @@ get_kuo_required_predictors <- function() {
     "tnn", "tnr", "tpk1", "ttr", "txndc15", "vgf", "wfdc2", "xg")
 }
 
-run_kuo_pac_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
+run_kuo_pac_clock <- function(sample_assay_mat, age_df, details_dir,
                               imputation_dir, paths, value_col,
                               aliases = NULL, reference_medians = numeric(0),
-                              strategy = "neutral_fill", absent_fill = "cohort_panel_median",
+                              strategy = "neutral_fill", absent_fill = "zero",
                               knn_k = 10, knn_scale = TRUE, knn_weighted = TRUE) {
-  ensure_dir(results_dir)
   ensure_dir(details_dir)
   ensure_dir(imputation_dir)
   clear_stale_clock_errors(details_dir)
@@ -234,8 +232,8 @@ run_kuo_pac_clock <- function(sample_assay_mat, age_df, results_dir, details_dir
     knn_k = knn_k, knn_scale = knn_scale, knn_weighted = knn_weighted,
     fill_assumption = paste0(
       "Partially missing predictors: KNN across analysis-eligible samples. ",
-      "Predictors absent from panel: external reference median when supplied; otherwise ",
-      "cohort-wide panel median on the selected value scale as a pragmatic neutral fill. ",
+      "Predictors absent from panel: external reference median when supplied; otherwise set to 0 ",
+      "(no contribution to the linear predictor; exp(0) = 1 on the hazard scale). ",
       "This allows estimation when 1-few predictors are absent; fills are assumptions, not measured values."
     )
   )
@@ -281,6 +279,20 @@ run_kuo_pac_clock <- function(sample_assay_mat, age_df, results_dir, details_dir
 # ------------------------------------------------------------------------------
 # Garst ProtFI / ProtMort (ProtBiom)
 # ------------------------------------------------------------------------------
+# ProtBiom warns when any predictor has SD != 1. Entirely absent proteins are
+# intentionally set to the constant neutral z-score 0 (SD = 0), so muffle only
+# that expected message; all other ProtBiom messages pass through.
+protpredict_muffled <- function(expr) {
+  withCallingHandlers(
+    expr,
+    message = function(m) {
+      if (grepl("Predictors appear not standardized", conditionMessage(m), fixed = TRUE)) {
+        invokeRestart("muffleMessage")
+      }
+    }
+  )
+}
+
 load_protbiom <- function(pkg_dir) {
   # Try pkgload if available
   if (requireNamespace("pkgload", quietly = TRUE)) {
@@ -300,12 +312,11 @@ load_protbiom <- function(pkg_dir) {
   invisible(TRUE)
 }
 
-run_garst_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
+run_garst_clock <- function(sample_assay_mat, age_df, details_dir,
                             imputation_dir, paths, value_col,
                             impute_k = 5, scale = TRUE, aliases = NULL,
                             reference_medians = numeric(0), strategy = "neutral_fill",
                             knn_scale = TRUE, knn_weighted = TRUE) {
-  ensure_dir(results_dir)
   ensure_dir(details_dir)
   ensure_dir(imputation_dir)
   clear_stale_clock_errors(details_dir)
@@ -322,26 +333,36 @@ run_garst_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
     as.character(get("ProtMortcoef_tbl", inherits = TRUE)$Protein)
   } else character(0)
   required <- setdiff(unique(c(req_fi, req_mort)), "age")
-  absent_fill_use <- if (isTRUE(scale)) "zero_after_zscore" else "cohort_panel_median"
+  # A raw reference median cannot be converted to a z-score without a reference
+  # SD, so z-scored Garst uses the neutral zero for entirely absent proteins.
+  ref_medians_use <- if (isTRUE(scale)) numeric(0) else reference_medians
 
   prep <- prepare_clock_matrix(
     sample_assay_mat, required, clock_name = "garst_protfi_protmort",
-    aliases = aliases, reference_medians = reference_medians,
-    strategy = strategy, absent_fill = absent_fill_use,
+    aliases = aliases, reference_medians = ref_medians_use,
+    strategy = strategy, absent_fill = "zero",
     knn_k = impute_k, knn_scale = knn_scale, knn_weighted = knn_weighted,
     fill_assumption = paste0(
       "Partially missing proteins: KNN (k=", impute_k, "). ",
       if (isTRUE(scale)) {
-        "Proteins absent from panel: 0 after per-protein z-scoring (cohort mean), exactly neutral for the linear score. "
+        paste0("Proteins absent from panel: set to 0 at the scaling step ",
+               "(a constant column has SD = 0, so (x - mean)/SD is undefined); ",
+               "the standardized value 0 contributes 0 * beta to the linear score. ")
       } else {
-        "Proteins absent from panel: cohort panel median (scale=FALSE is non-standard configuration). "
+        "Proteins absent from panel: set to 0 (contributes 0 * beta to the linear score). "
       },
       "ProtBiom fallback correlations may be applied for required-but-absent proteins when available."
     )
   )
   prot_prep <- prep$data
   if (isTRUE(scale)) {
-    prot_prep <- zscore_matrix(prot_prep)
+    # Scale only observed proteins. Entirely absent columns are constant
+    # (0 or a reference median), so z-scoring them is undefined (SD = 0);
+    # they are set directly to the neutral standardized value 0.
+    observed_cols <- setdiff(colnames(prot_prep), prep$missing_entirely)
+    if (length(observed_cols) > 0) {
+      prot_prep[, observed_cols] <- zscore_matrix(prot_prep[, observed_cols, drop = FALSE])
+    }
     if (length(prep$missing_entirely) > 0) {
       prot_prep[, prep$missing_entirely] <- 0
     }
@@ -364,7 +385,7 @@ run_garst_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
     results$ProtFI <- NA_real_
   } else {
     fi_in <- data_in[fi_keep, , drop = FALSE]
-    fi <- tryCatch(predictProtFI(fi_in, id_col = "SampleID", scale = FALSE),
+    fi <- tryCatch(protpredict_muffled(predictProtFI(fi_in, id_col = "SampleID", scale = FALSE)),
                    error = function(e) { errors <<- c(errors, paste0("ProtFI: ", conditionMessage(e))); NULL })
     results$ProtFI <- NA_real_
     if (!is.null(fi) && "ProtFI" %in% names(fi)) {
@@ -374,7 +395,7 @@ run_garst_clock <- function(sample_assay_mat, age_df, results_dir, details_dir,
   }
 
   # ProtMort (age not required by coefs) - score all analysis-eligible samples
-  mort <- tryCatch(predictProtMort(data_in, id_col = "SampleID", scale = FALSE),
+  mort <- tryCatch(protpredict_muffled(predictProtMort(data_in, id_col = "SampleID", scale = FALSE)),
                    error = function(e) { errors <<- c(errors, paste0("ProtMort: ", conditionMessage(e))); NULL })
   if (!is.null(mort) && "ProtMort" %in% names(mort)) {
     m <- match(results$SampleID, as.character(mort[[1]]))
@@ -533,12 +554,11 @@ run_clock_module <- function(df_long,
   if (!requireNamespace("stats", quietly = TRUE)) NULL
   asset_paths <- get_clock_paths(repo_root)
 
-  clocks_root <- paths$private_clocks
   clock_details_root <- paths$private_clock_details
   clock_imputation_root <- paths$private_clock_imputation_details
   share_dir <- paths$share_clock_info
   plot_dir <- config$clock_plots_dir %||% paths$share_clock_plots
-  for (d in c(clocks_root, clock_details_root, clock_imputation_root, share_dir, plot_dir)) {
+  for (d in c(clock_details_root, clock_imputation_root, share_dir, plot_dir)) {
     ensure_dir(d)
   }
 
@@ -551,10 +571,10 @@ run_clock_module <- function(df_long,
   clocks_value_col <- config$clocks_value_col %||% config$value_col %||% "NPX"
 
   # Shared missing-feature settings. Reference medians are optional; when absent,
-  # runners use the documented cohort-panel/zero-after-zscore neutral fills.
+  # entirely absent proteins are set to the neutral zero fill.
   aliases <- config$clock_protein_aliases %||% NULL
   strategy <- config$clock_missing_feature_strategy %||% "neutral_fill"
-  absent_fill <- config$clock_absent_protein_fill %||% "cohort_panel_median"
+  absent_fill <- config$clock_absent_protein_fill %||% "zero"
   reference_medians <- read_clock_reference_medians(
     config$clock_reference_medians_file,
     config$clock_reference_medians_id_col,
@@ -603,15 +623,14 @@ run_clock_module <- function(df_long,
 
   run_one <- function(name, expr_fn) {
     cat("\n--- Clock:", name, "---\n")
-    out_dir <- file.path(clocks_root, name)
     detail_dir <- file.path(clock_details_root, name)
     imp_dir <- file.path(clock_imputation_root, name)
     error_file <- file.path(detail_dir, paste0(name, "_clock_error.txt"))
     warnings_file <- file.path(detail_dir, paste0(name, "_clock_warnings.txt"))
     python_log_file <- file.path(detail_dir, paste0(name, "_clock_python_run.log"))
-    for (d in c(out_dir, detail_dir, imp_dir)) ensure_dir(d)
+    for (d in c(detail_dir, imp_dir)) ensure_dir(d)
 
-    res <- tryCatch(expr_fn(out_dir, detail_dir, imp_dir), error = function(e) {
+    res <- tryCatch(expr_fn(detail_dir, imp_dir), error = function(e) {
       ensure_dir(detail_dir)
       writeLines(conditionMessage(e), error_file)
       list(ok = FALSE, error = conditionMessage(e))
@@ -649,10 +668,10 @@ run_clock_module <- function(df_long,
 
   # Geominne
   if (isTRUE(config$clock_geominne_organage)) {
-    run_one("geominne_organage", function(out_dir, detail_dir, imp_dir) {
+    run_one("geominne_organage", function(detail_dir, imp_dir) {
       if (is.null(age_df)) stop(age_err %||% "Sample ID + Age metadata required for Geominne")
       run_geominne_clock(
-        sample_assay_mat, age_df, out_dir, detail_dir, imp_dir,
+        sample_assay_mat, age_df, detail_dir, imp_dir,
         asset_paths, clocks_value_col,
         aliases = aliases, reference_medians = reference_medians,
         strategy = strategy, absent_fill = absent_fill,
@@ -664,10 +683,10 @@ run_clock_module <- function(df_long,
 
   # Kuo PAC
   if (isTRUE(config$clock_kuo_pac)) {
-    run_one("kuo_pac", function(out_dir, detail_dir, imp_dir) {
+    run_one("kuo_pac", function(detail_dir, imp_dir) {
       if (is.null(age_df)) stop(age_err %||% "Sample ID + Age metadata required for Kuo PAC")
       run_kuo_pac_clock(
-        sample_assay_mat, age_df, out_dir, detail_dir, imp_dir,
+        sample_assay_mat, age_df, detail_dir, imp_dir,
         asset_paths, clocks_value_col,
         aliases = aliases, reference_medians = reference_medians,
         strategy = strategy, absent_fill = absent_fill,
@@ -679,10 +698,10 @@ run_clock_module <- function(df_long,
 
   # Garst ProtFI/ProtMort
   if (isTRUE(config$clock_garst_protfi)) {
-    run_one("garst_protfi", function(out_dir, detail_dir, imp_dir) {
+    run_one("garst_protfi", function(detail_dir, imp_dir) {
       if (is.null(age_df)) stop(age_err %||% "Sample ID + Age metadata required for Garst ProtFI")
       run_garst_clock(
-        sample_assay_mat, age_df, out_dir, detail_dir, imp_dir,
+        sample_assay_mat, age_df, detail_dir, imp_dir,
         asset_paths, clocks_value_col,
         impute_k = config$garst_impute_k %||% 5,
         scale = config$garst_scale %||% TRUE,
@@ -695,7 +714,7 @@ run_clock_module <- function(df_long,
 
   # ProtPhenoAge
   if (isTRUE(config$clock_protphenoage)) {
-    run_one("protphenoage", function(out_dir, detail_dir, imp_dir) {
+    run_one("protphenoage", function(detail_dir, imp_dir) {
       run_protphenoage_clock(
         sample_assay_mat, detail_dir, imp_dir, asset_paths, clocks_value_col,
         python_bin = config$python_bin %||% "python3",
@@ -904,7 +923,7 @@ run_clock_module <- function(df_long,
   cat("Clock QC details (PRIVATE, DO NOT SHARE):", clock_details_root, "\n")
   cat("Shareable clock summaries/plots:", share_dir, "\n")
   cat("Clock attribution/sources:", asset_paths$sources, "\n")
-  invisible(list(root = clocks_root, results = results,
+  invisible(list(results = results,
                  shareable_files = c(defs_path, imp_summary_file, clock_summary_file),
                  shareable_plot_dir = if (isTRUE(config$clock_create_plots %||% TRUE)) plot_dir else NULL))
 }
