@@ -1,0 +1,17 @@
+# Python environment for organage_run.py (OrganAge)
+#
+# organage requires Python 3.9 or 3.10 and scikit-learn 1.0.2 (the version its
+# aging models were trained with). numpy must stay below 2.0.
+#
+# Create the environment once from the project root:
+#   python3.9 -m venv organage_env
+#   source organage_env/bin/activate
+#   pip install -r Code/pipeline/requirements-organage.txt
+#
+# Then point config$organage$python_bin at organage_env/bin/python.
+python>=3.9,<3.11
+dill>=0.3.6
+pandas>=1.5.3
+numpy<2.0
+scikit-learn==1.0.2
+organage==1.0.0

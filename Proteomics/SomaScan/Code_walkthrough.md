@@ -1,149 +1,92 @@
-# Code Walkthrough
+# Code walkthrough
 
-This document provides technical details on how each function works.
+Technical notes for `Code/pipeline/`. Start with `README.md` for usage.
 
-## Overview
+## Modules
 
-The SomaScan QC pipeline consists of four independent functions that can be run in sequence:
+| File | Responsibility |
+|---|---|
+| `Main.R` | Orchestrator: config → ADAT → exclusions → phenotype → annotation → QC → gate → analysis-ready → imputation → Tanaka → OrganAge → manifest |
+| `config.R` | Four-chunk configuration |
+| `output_paths.R` | `private_<study>` / `qc_share_<study>` tree, reset, CSV writers |
+| `somascan_io.R` | `read_adat`, assay-version detection, phenotype ingest, sex recode, exclusions |
+| `somascan_annotation.R` | SeqId → protein map + Entrez → ENSG → Uhlen tissue merge |
+| `somascan_imputation.R` | Olink-parity KNN imputation; zero-fill for absent clock proteins |
+| `somascan_tanaka.R` | Tanaka 76-protein clock: weight loading, SeqId mapping, scoring |
+| `somascan_qc_gate.R` | Fixed thresholds, gate table, worst-offender recommendations |
+| `somascan_qc_plots.R` | LOD / normalization / replicate plots, share-safe PCA plot builder |
+| `somascan_outputs.R` | Analysis-ready matrix, OrganAge inputs, imputation/Tanaka writers, sanitization guard |
+| `organage_run.py` | CLI shim around `CreateOrganAgeObject` (`--exclude-organ-prefix`) |
+| `annotations/` | Vendored tissue, Entrez→Ensembl, and Tanaka tables + generators |
+| `somascan_*_qc.R` | Existing LOD / norm / techrep / PCA modules, reused unchanged |
 
-1. **LOD QC** - Identifies samples with adequate signal
-2. **Normalization QC** - Checks plate normalization factors
-3. **Technical Replicate Correlations** - Assesses technical variation
-4. **PCA Plots** - Visualizes batch effects
+## Assay version
 
-## Function Details
+Read from `attr(adat, "Header.Meta")$HEADER$AssayVersion`, falling back to the
+`Title` header and then the filename. Normalized to `v4`, `v4.1`, or `v5`.
+OrganAge also accepts only those three.
 
-### somascan_lod_qc
+## Analysis-ready matrix
 
-**Purpose:** Assess limit of detection using Buffer wells.
+- Human proteins only: `Organism == "Human" & Type == "Protein"`.
+- Columns renamed from `AptName` (`seq.10000.28`) to `SeqId` (`10000-28`).
+- Values: `log2(RFU)`; non-positive/non-finite RFU become `NA`.
+- Rows: all non-excluded Sample rows, one per `SampleId`.
+- Duplicate SeqIds (rare) are averaged with a report.
+- Missing cells are KNN-imputed (`k = 10`, scaled, weighted) exactly as in the
+  Olink pipeline; observed values are untouched. An all-missing protein falls
+  back to median → cohort median → `0`.
+- `write_raw_analysis_ready = TRUE` also writes the NA-preserving copy.
 
-**Method:**
-1. Extract Buffer wells from the data
-2. Calculate LOD per analyte: `median(Buffer) + k * MAD(Buffer)` where k=3 by default
-3. For each sample, calculate signal-to-noise ratio (SNR) for each analyte
-4. Count proportion of analytes passing SNR threshold per sample
-5. Flag samples failing the target proportion
-6. Optionally prune worst-performing samples to meet target_sample_prop
+## Tanaka clock
 
-**Key decisions:**
-- Uses MAD (not SD) for robustness to outliers in Buffer wells
-- SNR threshold of 2 is standard for SomaScan
-- 80% protein pass rate is manufacturer-recommended
+- Weights: `annotations/tanaka_76_weights.csv` (76 terms + published intercept).
+- Mapping: `SeqId.<apt>_<suffix>` → AptName → `SeqId`; `SOMAID` fallback.
+  AptName wins when both resolve, because it matches the published term even
+  when an aptamer's SOMAID changed between assay versions. A warning fires only
+  if the two resolve to different genes.
+- Input: the KNN-imputed log2 matrix, converted to log10.
+- Absent required protein → `0` on the log10 scale (neutral contribution).
+- No recalibration: the intercept is used as published.
 
-**Output structure:**
-```
-$per_sample: data.frame with SampleId, proteins_pass_prop, sample_pass (Sample-type rows only)
-$row_pass: logical vector aligned 1:1 with the input dat rows (Sample-type rows passing LOD)
-$lod_per_analyte: named vector of LOD values
-$n_pruned: count of removed samples
-$id_map: named vector raw SampleId -> Sample_# (when mask_sample_ids = TRUE)
-```
-> **Filtering note:** `per_sample` contains only Sample-type rows, so its indices do NOT map to rows of the full ADAT (which also has Buffer/QC/Calibrator rows). Always filter with `dat[which(lod$row_pass), , drop = FALSE]`. Using `which(lod$per_sample$sample_pass)` as positional indices into `dat` silently drops dat rows past the last sample row — the historical cause of "missing" replicate pairs (e.g. a replicate at dat row 869 vanishing because only rows 1..858 were selected).
+## OrganAge inputs
 
----
+- All `seq.*` analytes (not human-only), raw RFU, no log transform.
+- Only samples with non-missing `Age` and `Sex_F`.
+- Metadata restricted to `SampleId`, `Age`, `Sex_F`: `add_data()` calls
+  `.dropna()` across metadata + proteins, so extra columns would drop samples.
+- Analytes with any missing or non-positive value are dropped (and reported) so
+  `add_data()` does not drop whole samples. The per-organ coverage table shows
+  whether an organ lost a required model protein.
 
-### somascan_norm_qc
+## QC gate mechanics
 
-**Purpose:** Validate normalization scale factors.
+Thresholds are constants at the top of `somascan_qc_gate.R`. `run_qc_checks()`
+always runs every check inside `tryCatch`, builds a gate table, and sets:
 
-**Method:**
-1. Extract normalization scale columns: NormScale_20, NormScale_0_5, NormScale_0_005
-2. Flag samples where any scale factor falls outside [lower, upper]
-3. Count pass/fail per dilution
+- `required_pass`: all required checks passed (PCA is not required).
+- `gate_enforced`: `!config$ignore_FAST_QC`.
+- `overall_pass`: `required_pass` when enforced, otherwise `TRUE`.
 
-**Key decisions:**
-- Range 0.4-2.5 is standard for SomaScan (represents 2.5x up/down regulation)
-- Samples outside this range may have issues with hybridization or calibration
+A failed required check writes recommendations but only halts when enforced.
 
----
+## Shareable/private split
 
-### somascan_techrep_cor
+- All tables destined for `qc_share_<study>` are masked and passed through
+  `assert_share_safe()`, which refuses any `SubjectID` / `TimePoint` /
+  configured replicate-subject column, plus subject-like names such as
+  `ParticipantID` or `Donor_Id`.
+- Replicate pair/group tables in the share drop subject/time columns entirely.
+- PCA scores are masked and subject columns removed; PCA plots are rebuilt from
+  the masked scores so ggplot objects never carry real IDs.
+- The OrganAge share summary is per-organ aggregate only (no sample rows).
+- Tanaka share output is the aggregate summary plus `Sample_###`-masked scores.
+- The private tree keeps real IDs plus `sample_id_map.csv`.
 
-**Purpose:** Measure technical reproducibility using replicate wells.
+## Adding a new study
 
-**Method:**
-1. Require user-specified subject, timepoint, plate, and sample-ID columns
-2. Trim subject/timepoint values and identify rows with the same subject and same timepoint
-3. Compute pairwise Pearson correlations on log2-transformed data
-4. Track whether replicates are on same or different plates
-
-**Subject/timepoint grouping:**
-- `subject_id_col` must be specified by the user because the correct column varies by dataset
-- `time_col` must be specified by the user because visit/follow-up naming varies by dataset
-- Replicate comparisons are only made within the same subject and same timepoint
-- Different timepoints for the same subject are never compared
-- `replicate_ids`, if supplied, are subject IDs
-- Subject and timepoint values are `trimws()`ed before grouping so whitespace/label mismatches do not silently split replicate pairs
-
-**Outputs:**
-- `n_samples_analyzed` = all rows with non-NA subject/timepoint fed into the step (this was formerly mislabeled `n_rows`); *not* the replicate row count
-- `n_replicate_groups` (alias `n_ids_with_reps`) = subject-timepoint groups with ≥ 2 rows
-- `n_replicate_rows` = sum of sizes of those groups (e.g. 2 groups × 2 = 4)
-- `n_replicate_pairs` = `nrow(results)`
-- `groups` = matched-pair groups only (`SubjectId`, `Timepoint`, `n_members`, member `SampleIds`); singletons (n = 1) are excluded entirely
-- `results` = one row per pair with `Sample_i`, `Sample_j`, `SubjectId`, `Timepoint`, `PlateId_i`, `PlateId_j`, `same_plate`, `r`
-
-**Masking:**
-- When `mask_sample_ids = TRUE`, replicate well IDs (Sample_i/j and group members) are mapped through the LOD step's `id_map` (pass `id_map = lod_result$id_map`) so `Sample_#` labels are identical across modules
-- Subject IDs are masked with a separate `Subj_#` prefix so a subject is never labeled `Sample_#`
-- If `id_map` is not supplied, a local per-sample map is generated inside the function
-
-**Key decisions:**
-- Uses log2 transformation (standard for SomaScan)
-- Pearson correlation is standard metric
-- Tracks plate information to identify cross-plate vs within-plate variation
-
----
-
-### somascan_pca_plots
-
-**Purpose:** Visualize sources of variation.
-
-**Method:**
-1. Filter to Sample rows only
-2. Log2 transform and filter to variable analytes
-3. Run PCA
-4. Generate plots colored by each specified variable
-
-**Variables for coloring:**
-- **Technical/Batch:** PlateId, SlideId, PlatePosition, Subarray, ScannerID
-- **Biological:** Sex, Age, Treatment, SampleGroup (user-provided)
-
-**Key decisions:**
-- Removes analytes with zero variance
-- Uses classic ggplot theme for clean visualizations
-- Variance explained shown in axis labels
-
----
-
-## Pipeline Integration
-
-To chain functions together:
-
-```r
-# Step 1: LOD QC
-lod <- somascan_lod_qc(dat)
-
-# Step 2: Filter to passing samples (row_pass is aligned 1:1 with dat rows)
-dat_passed <- dat[which(lod$row_pass), ]
-
-# Step 3: Normalization QC
-norm <- somascan_norm_qc(dat_passed)
-
-# Step 4: Technical replicate correlations
-techrep <- somascan_techrep_cor(dat_passed,
-                                subject_id_col = "SubjectID",
-                                time_col = "Followup")
-
-# Step 5: PCA
-pca <- somascan_pca_plots(dat_passed,
-                         color_vars = c("PlateId", "Sex", "Age"))
-```
-
-## Dependencies
-
-- R (>= 4.0)
-- ggplot2 (for PCA plots)
-- rlang (for non-standard evaluation in plots)
-
-No other dependencies - all core calculations use base R functions.
+1. Copy `config.R` or edit it in place.
+2. Set `study_name`, `adat_file`, and either use ADAT Age/Sex or a `pheno_file`.
+3. Set `replicate_subject_col` / `replicate_time_col` if replicate samples exist.
+4. Run `Rscript Code/pipeline/Main.R Code/pipeline/config.R`.
+5. On gate failure, add recommended IDs to `exclude_samples` and rerun.
