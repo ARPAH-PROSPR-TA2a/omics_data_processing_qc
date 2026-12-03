@@ -137,6 +137,14 @@ resolve_phenotype <- function(dat, config) {
   ph <- config$phenotype %||% list()
   sid <- config$sample_id_col
 
+  # Configured replicate columns are resolved from the phenotype table (or, when
+  # pheno_file is NULL, from the ADAT). They are carried through resolve_phenotype
+  # so attach_phenotype() can put the phenotype values onto the working data.
+  rep_cols <- c(ph$replicate_subject_col, ph$replicate_time_col)
+  rep_cols <- unique(as.character(
+    rep_cols[!is.na(rep_cols) & nzchar(as.character(rep_cols))]
+  ))
+
   if (is.null(ph$pheno_file) || !nzchar(as.character(ph$pheno_file))) {
     age_col <- ph$pheno_age_col %||% "Age"
     sex_col <- ph$pheno_sex_col %||% "Sex"
@@ -152,21 +160,36 @@ resolve_phenotype <- function(dat, config) {
       Sex_raw = dat[[sex_col]],
       stringsAsFactors = FALSE
     )
+    missing_rep <- setdiff(rep_cols, names(dat))
+    if (length(missing_rep) > 0) {
+      stop("Replicate column(s) not found in the ADAT (pheno_file is NULL): ",
+           paste(missing_rep, collapse = ", "))
+    }
+    for (col in rep_cols) out[[col]] <- dat[[col]]
   } else {
-    p <- read_pheno_table(ph$pheno_file)
+    p_raw <- read_pheno_table(ph$pheno_file)
     id_col <- ph$pheno_id_col %||% "sample_id"
     age_col <- ph$pheno_age_col %||% "Age"
     sex_col <- ph$pheno_sex_col %||% "Sex"
-    missing <- setdiff(c(id_col, age_col, sex_col), names(p))
+    missing <- setdiff(c(id_col, age_col, sex_col), names(p_raw))
     if (length(missing) > 0) {
       stop("Phenotype file is missing column(s): ", paste(missing, collapse = ", "))
     }
+    # Configured replicate columns are phenotype columns, not ADAT columns.
+    # Validate them here so a misconfiguration fails with a clear message.
+    missing_rep <- setdiff(rep_cols, names(p_raw))
+    if (length(missing_rep) > 0) {
+      stop("Phenotype file is missing configured replicate column(s): ",
+           paste(missing_rep, collapse = ", "),
+           ". Check config$phenotype$replicate_subject_col / replicate_time_col.")
+    }
     p <- data.frame(
-      SampleId = as.character(p[[id_col]]),
-      Age = suppressWarnings(as.numeric(p[[age_col]])),
-      Sex_raw = p[[sex_col]],
+      SampleId = as.character(p_raw[[id_col]]),
+      Age = suppressWarnings(as.numeric(p_raw[[age_col]])),
+      Sex_raw = p_raw[[sex_col]],
       stringsAsFactors = FALSE
     )
+    for (col in rep_cols) p[[col]] <- p_raw[[col]]
     # Restrict to IDs we actually need before checking uniqueness: phenotype
     # files sometimes also list Buffer/QC rows that reuse placeholder IDs.
     needed_ids <- unique(as.character(dat[[sid]][sample_rows(dat, config)]))
@@ -183,6 +206,7 @@ resolve_phenotype <- function(dat, config) {
       Sex_raw = p$Sex_raw[idx],
       stringsAsFactors = FALSE
     )
+    for (col in rep_cols) out[[col]] <- p[[col]][idx]
     not_found <- sum(!(needed_ids %in% p$SampleId))
     if (not_found > 0) {
       warning(not_found, " ADAT sample ID(s) not found in the phenotype file; Age/Sex will be NA.")
@@ -197,13 +221,25 @@ resolve_phenotype <- function(dat, config) {
   out
 }
 
-# Attach Age and Sex_F (and a plain Sex column if absent) onto the working data.
+# Attach Age/Sex_F plus the configured replicate columns onto the working data.
+# Replicate columns always come from the phenotype table (when one is used), so
+# the phenotype names/values dictate replicate grouping rather than any
+# same-named column that happens to exist in the ADAT.
 attach_phenotype <- function(dat, pheno, config) {
   sid <- config$sample_id_col
   idx <- match(as.character(dat[[sid]]), pheno$SampleId)
   dat$Age <- pheno$Age[idx]
   dat$Sex_F <- pheno$Sex_F[idx]
   if (!"Sex" %in% names(dat)) dat$Sex <- pheno$Sex_raw[idx]
+
+  ph <- config$phenotype %||% list()
+  rep_cols <- c(ph$replicate_subject_col, ph$replicate_time_col)
+  rep_cols <- unique(as.character(
+    rep_cols[!is.na(rep_cols) & nzchar(as.character(rep_cols))]
+  ))
+  for (col in intersect(rep_cols, names(pheno))) {
+    dat[[col]] <- pheno[[col]][idx]
+  }
   dat
 }
 

@@ -206,6 +206,181 @@ impute_analysis_ready_matrix <- function(ar_matrix, seqids, k = 10,
 }
 
 # ---------------------------------------------------------------------------
+# OrganAge input imputation (samples x SeqId raw RFU matrix)
+# ---------------------------------------------------------------------------
+# OrganAge reads raw ANML-normalized RFU. A non-finite or non-positive value
+# makes the analyte unusable (OrganAge's add_data() drops any row with an NA),
+# so rescue those cells with the same KNN method used for the analysis-ready
+# matrix:
+#   * log2-transform, KNN (k, z-scaled, inverse-distance weighted)
+#   * protein median -> cohort median as a last resort for anything KNN misses
+#   * back-transform to RFU (2^)
+# Analytes with no observed value at all cannot be imputed and are returned in
+# `dropped` so the caller can exclude just those and report them.
+impute_organage_rfu_matrix <- function(mat, seqids, apt_names = NULL, k = 10,
+                                       scale = TRUE, weighted = TRUE) {
+  x0 <- as.matrix(mat)
+  storage.mode(x0) <- "double"
+  if (missing(seqids) || length(seqids) != ncol(x0)) {
+    stop("impute_organage_rfu_matrix: `seqids` must have one value per column.")
+  }
+  seqids <- as.character(seqids)
+  n <- nrow(x0)
+  sid <- rownames(x0)
+  if (is.null(sid)) sid <- as.character(seq_len(n))
+  if (is.null(apt_names)) apt_names <- seqids
+  apt_names <- as.character(apt_names)
+  if (length(apt_names) != ncol(x0)) {
+    stop("impute_organage_rfu_matrix: `apt_names` must have one value per column.")
+  }
+
+  missing_raw <- !is.finite(x0) | (is.finite(x0) & x0 <= 0)
+  n_missing_before <- sum(missing_raw)
+  n_nonpositive <- sum(is.finite(x0) & x0 <= 0)
+  n_nonfinite <- sum(!is.finite(x0))
+
+  x <- x0
+  x[!is.finite(x)] <- NA_real_
+  x[x <= 0] <- NA_real_
+
+  # A column with no observed values cannot be KNN-imputed; it is dropped.
+  observed_per_col <- colSums(!is.na(x))
+  dropped <- which(observed_per_col == 0)
+  keep <- which(observed_per_col > 0)
+
+  details <- list()
+  imp_log <- log2(x)
+  if (length(keep) > 0) {
+    sub <- imp_log[, keep, drop = FALSE]
+    miss <- which(is.na(sub), arr.ind = TRUE)
+    if (nrow(miss) > 0) {
+      ki <- knn_impute_matrix(sub, k = k, scale = scale, weighted = weighted)
+      filled <- ki$data
+
+      filled_idx <- which(is.na(sub) & !is.na(filled), arr.ind = TRUE)
+      if (nrow(filled_idx) > 0) {
+        details[[length(details) + 1]] <- data.frame(
+          SampleId = sid[filled_idx[, 1]],
+          SeqId = seqids[keep][filled_idx[, 2]],
+          AptName = apt_names[keep][filled_idx[, 2]],
+          fill_method = "knn",
+          n_neighbors = as.integer(k),
+          value_before = x0[cbind(filled_idx[, 1], keep[filled_idx[, 2]])],
+          value_after = 2^filled[filled_idx],
+          stringsAsFactors = FALSE
+        )
+      }
+      sub <- filled
+
+      # Last resort for cells KNN could not fill.
+      rem <- which(is.na(sub), arr.ind = TRUE)
+      if (nrow(rem) > 0) {
+        cohort_log <- stats::median(sub, na.rm = TRUE)
+        if (!is.finite(cohort_log)) cohort_log <- log2(1)
+        for (p in unique(rem[, 2])) {
+          rows <- rem[rem[, 2] == p, , drop = FALSE]
+          med <- stats::median(sub[, p], na.rm = TRUE)
+          method_p <- "protein_median_fallback"
+          if (!is.finite(med)) {
+            med <- cohort_log
+            method_p <- "cohort_median_fallback"
+          }
+          sub[rows] <- med
+          details[[length(details) + 1]] <- data.frame(
+            SampleId = sid[rows[, 1]],
+            SeqId = seqids[keep][p],
+            AptName = apt_names[keep][p],
+            fill_method = method_p,
+            n_neighbors = NA_integer_,
+            value_before = x0[cbind(rows[, 1], keep[p])],
+            value_after = 2^med,
+            stringsAsFactors = FALSE
+          )
+        }
+      }
+      imp_log[, keep] <- sub
+    }
+  }
+
+  # Back to the RFU scale; drop entirely-missing analytes.
+  rfu <- 2^imp_log
+  dimnames(rfu) <- list(sid, seqids)
+  # Preserve observed values exactly (avoid log2/2^ round-trip drift).
+  observed <- !is.na(x)
+  rfu[observed] <- x0[observed]
+  out <- rfu[, keep, drop = FALSE]
+
+  # Positive floor for any residual NA in kept columns (defensive: KNN plus the
+  # fallbacks above normally leave none).
+  if (ncol(out) > 0) {
+    floor_rfu <- suppressWarnings(min(out[is.finite(out) & out > 0], na.rm = TRUE))
+    if (!is.finite(floor_rfu)) floor_rfu <- 1
+    floor_rfu <- floor_rfu / 2
+    rem <- which(is.na(out), arr.ind = TRUE)
+    if (nrow(rem) > 0) out[rem] <- floor_rfu
+  }
+
+  empty_details <- data.frame(
+    SampleId = character(), SeqId = character(), AptName = character(),
+    fill_method = character(), n_neighbors = integer(),
+    value_before = numeric(), value_after = numeric(),
+    stringsAsFactors = FALSE
+  )
+  details_df <- if (length(details) > 0) do.call(rbind, details) else empty_details
+  details_df <- details_df[order(details_df$SeqId, details_df$SampleId), , drop = FALSE]
+  rownames(details_df) <- NULL
+
+  n_remaining_na <- sum(is.na(out))
+  total_cells <- n * ncol(x0)
+  summary_df <- data.frame(
+    n_proteins = ncol(x0),
+    n_proteins_kept = ncol(out),
+    n_proteins_dropped = length(dropped),
+    n_samples = n,
+    n_nonpositive_cells = n_nonpositive,
+    n_nonfinite_cells = n_nonfinite,
+    n_missing_cells_before = n_missing_before,
+    n_knn_imputed_cells = sum(details_df$fill_method == "knn"),
+    n_fallback_imputed_cells = sum(details_df$fill_method != "knn"),
+    n_imputed_cells = nrow(details_df),
+    n_samples_with_any_imputation = length(unique(details_df$SampleId)),
+    pct_missing_cells_before = if (total_cells > 0)
+      round(100 * n_missing_before / total_cells, 4) else 0,
+    pct_missing_cells_after = if (length(out) > 0)
+      round(100 * n_remaining_na / length(out), 4) else 0,
+    n_remaining_na = n_remaining_na,
+    imputation_method = "knn",
+    k = k,
+    scale = scale,
+    weighted = weighted,
+    imputed_seqids = paste(sort(unique(details_df$SeqId)), collapse = "|"),
+    dropped_seqids = paste(seqids[dropped], collapse = "|"),
+    stringsAsFactors = FALSE
+  )
+
+  dropped_df <- data.frame(
+    SeqId = seqids[dropped],
+    AptName = apt_names[dropped],
+    n_samples = rep(n, length(dropped)),
+    n_missing = rep(n, length(dropped)),
+    stringsAsFactors = FALSE
+  )
+
+  list(
+    data = out,
+    seqids = seqids[keep],
+    apt_names = apt_names[keep],
+    dropped = dropped_df,
+    dropped_seqids = seqids[dropped],
+    details = details_df,
+    summary = summary_df,
+    n_missing_before = n_missing_before,
+    n_nonpositive = n_nonpositive,
+    n_nonfinite = n_nonfinite
+  )
+}
+
+# ---------------------------------------------------------------------------
 # Clock-specific matrix preparation (Tanaka 76 proteins)
 # ---------------------------------------------------------------------------
 # `mat` is a samples x proteins numeric matrix; colnames are SeqIds. Required

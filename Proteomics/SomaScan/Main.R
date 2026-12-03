@@ -328,9 +328,15 @@ if (!run_oa) {
   message("Preparing OrganAge inputs ...")
   oi <- build_organage_inputs(dat, ai, config)
   write_organage_inputs(oi, paths)
+  write_organage_imputation_outputs(oi, config, paths)
   mf("OrganAge input: ", oi$n_samples, " samples x ", oi$n_proteins, " analytes")
+  mf("OrganAge RFU rescue (KNN, k=10): ", oi$imputation$summary$n_imputed_cells,
+     " cell(s) imputed (", oi$imputation$summary$n_knn_imputed_cells, " KNN, ",
+     oi$imputation$summary$n_fallback_imputed_cells, " fallback); non-positive raw: ",
+     oi$n_nonpositive)
   if (length(oi$dropped_analytes) > 0) {
-    mf("  analytes dropped for missing/non-positive RFU: ", length(oi$dropped_analytes))
+    mf("  analytes dropped (entirely missing, cannot impute): ",
+       length(oi$dropped_analytes))
   }
 
   outdir <- paths$private_organage
@@ -338,7 +344,7 @@ if (!run_oa) {
   metadata_csv <- file.path(paths$private_organage_inputs,
                             paste0(paths$study_name, "_organage_metadata.csv"))
   proteins_csv <- file.path(paths$private_organage_inputs,
-                            paste0(paths$study_name, "_organage_proteins_raw_rfu.csv"))
+                            paste0(paths$study_name, "_organage_proteins_rfu.csv"))
   script_py <- file.path(script_dir, "organage_run.py")
 
   message("Running OrganAge (", basename(python_bin), ") ...")

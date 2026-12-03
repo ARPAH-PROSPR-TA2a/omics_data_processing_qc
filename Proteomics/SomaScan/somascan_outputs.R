@@ -93,21 +93,24 @@ build_organage_inputs <- function(dat, ai, config) {
 
   X <- as.matrix(dat[idx, seq_cols, drop = FALSE])
   storage.mode(X) <- "double"
-  X[!is.finite(X)] <- NA_real_
-  X[X <= 0] <- NA_real_
+  # as.matrix() keeps data-frame row names; make the sample IDs explicit so the
+  # imputation details carry the same SampleId as the rest of the pipeline.
+  rownames(X) <- as.character(dat[[sid]][idx])
 
-  # OrganAge's add_data() drops any row with an NA, so drop incomplete analytes
-  # instead of silently losing samples.
-  na_col <- apply(X, 2, anyNA)
-  dropped <- seqids[na_col]
-  if (any(na_col)) {
-    X <- X[, !na_col, drop = FALSE]
-    seqids <- seqids[!na_col]
-  }
+  # OrganAge needs complete raw RFU. Rescue non-finite / non-positive cells with
+  # the same KNN method used for the analysis-ready matrix, then drop only the
+  # analytes that have no observed value at all (they cannot be imputed).
+  oimp <- impute_organage_rfu_matrix(
+    X, seqids = seqids, apt_names = seq_cols,
+    k = 10, scale = TRUE, weighted = TRUE
+  )
+  dropped <- oimp$dropped_seqids
+  X <- oimp$data
+  seqids <- oimp$seqids
   if (ncol(X) == 0) stop("All analyte columns are incomplete; OrganAge cannot run.")
 
-  colnames(X) <- seqids
   X <- dedupe_matrix_by_name(X, seqids, agg = "mean")
+  seqids <- colnames(X)
 
   proteins <- data.frame(
     SampleId = as.character(dat[[sid]][idx]),
@@ -127,7 +130,9 @@ build_organage_inputs <- function(dat, ai, config) {
     proteins = proteins,
     n_samples = nrow(metadata),
     n_proteins = ncol(X),
-    dropped_analytes = dropped
+    dropped_analytes = dropped,
+    imputation = oimp,
+    n_nonpositive = oimp$n_nonpositive
   )
 }
 
@@ -379,9 +384,65 @@ write_organage_inputs <- function(oi, paths) {
   study <- paths$study_name
   p <- file.path(paths$private_organage_inputs, paste0(study, "_organage_metadata.csv"))
   write_csv_safe(oi$metadata, p); out <- c(out, p)
-  p <- file.path(paths$private_organage_inputs, paste0(study, "_organage_proteins_raw_rfu.csv"))
+  p <- file.path(paths$private_organage_inputs, paste0(study, "_organage_proteins_rfu.csv"))
   write_csv_safe(oi$proteins, p); out <- c(out, p)
   invisible(out)
+}
+
+# OrganAge RFU rescue summary (shareable; per-cell details are private).
+write_organage_imputation_outputs <- function(oi, config, paths) {
+  study <- paths$study_name
+  s <- oi$imputation$summary
+
+  assert_share_safe(s, config, "OrganAge imputation summary")
+  write_csv_safe(
+    s,
+    file.path(paths$share_imputation_info,
+              paste0(study, "_organage_imputation_summary.csv"))
+  )
+
+  write_lines_safe(
+    c(
+      "SomaScan OrganAge input imputation (shareable; no sample IDs)",
+      paste("method:", s$imputation_method),
+      paste("k:", s$k),
+      paste("scale:", s$scale),
+      paste("weighted:", s$weighted),
+      paste("n_proteins:", s$n_proteins),
+      paste("n_proteins_kept:", s$n_proteins_kept),
+      paste("n_proteins_dropped:", s$n_proteins_dropped),
+      paste("n_samples:", s$n_samples),
+      paste("n_nonpositive_cells:", s$n_nonpositive_cells),
+      paste("n_nonfinite_cells:", s$n_nonfinite_cells),
+      paste("n_missing_cells_before:", s$n_missing_cells_before),
+      paste("n_imputed_cells:", s$n_imputed_cells),
+      paste("n_knn_imputed_cells:", s$n_knn_imputed_cells),
+      paste("n_fallback_imputed_cells:", s$n_fallback_imputed_cells),
+      paste("n_samples_with_any_imputation:", s$n_samples_with_any_imputation),
+      paste("pct_missing_cells_before:", s$pct_missing_cells_before),
+      paste("pct_missing_cells_after:", s$pct_missing_cells_after),
+      paste("n_remaining_na:", s$n_remaining_na)
+    ),
+    file.path(paths$share_imputation_info,
+              paste0(study, "_organage_imputation_report.txt"))
+  )
+
+  if (nrow(oi$imputation$dropped) > 0) {
+    assert_share_safe(oi$imputation$dropped, config, "OrganAge dropped analytes")
+    write_csv_safe(
+      oi$imputation$dropped,
+      file.path(paths$share_imputation_info,
+                paste0(study, "_organage_dropped_analytes.csv"))
+    )
+  }
+
+  # Per-cell details contain SampleIds: private only.
+  write_csv_safe(
+    oi$imputation$details,
+    file.path(paths$private_imputation_details,
+              paste0(study, "_organage_imputation_details.csv"))
+  )
+  invisible(TRUE)
 }
 
 # ---------------------------------------------------------------------------

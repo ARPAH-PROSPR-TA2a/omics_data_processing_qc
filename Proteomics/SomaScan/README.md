@@ -53,6 +53,11 @@ Runs only when both `replicate_subject_col` and `replicate_time_col` are set.
 It always reports both all-pairs and mean Pearson r. If either is `NA`, the
 replicate chunk is skipped and recorded as `NOT_APPLICABLE`.
 
+Both names are columns of the **phenotype file** (or of the ADAT when
+`pheno_file = NULL`). When a phenotype file is used, its values are attached by
+`SampleId` and take precedence over any same-named ADAT column, so the phenotype
+names/values dictate replicate grouping.
+
 ### Sex recoding
 
 `female_codes` → `Sex_F = 1`, `male_codes` → `Sex_F = 0`, missing → `NA`.
@@ -70,6 +75,15 @@ cohort median, then `0`.
 Set it to `TRUE` to also write `…_human_log2_seqid_raw.csv` (NAs preserved).
 Both stay private. The Tanaka score always uses the imputed matrix.
 
+The OrganAge input is also rescued before it is written. OrganAge reads raw RFU
+and its `add_data()` drops any row with an `NA`, so non-finite or non-positive
+RFU cells are KNN-imputed (`k = 10`, log2 space, same z-scored/inverse-distance
+method as above) and back-transformed to RFU. Observed RFU values are preserved
+exactly. Analytes with no observed value at all cannot be imputed and are
+dropped and reported; the per-organ coverage table then shows whether an organ
+lost a required model protein. Per-cell details are private; the share tree gets
+only the summary and the dropped-analyte list.
+
 ## Outputs
 
 ```text
@@ -85,6 +99,8 @@ Output/private_<study_name>/            # subject-level data; DO NOT SHARE
     <study>_tanaka_imputation_details.csv     # only when something was imputed
   organage/
     inputs/
+      <study>_organage_metadata.csv
+      <study>_organage_proteins_rfu.csv        # RFU; KNN-rescued cells
     <study>_organage_results_long.csv
     <study>_organage_organ_coverage.csv
     <study>_organage_run_meta.json
@@ -93,6 +109,7 @@ Output/private_<study_name>/            # subject-level data; DO NOT SHARE
     lod_per_sample.csv, norm_per_sample.csv, techrep_pairs.csv,
     techrep_groups.csv, pca_scores.csv, sample_id_map.csv
     imputation_details/<study>_imputation_details.csv
+    imputation_details/<study>_organage_imputation_details.csv
   qc_failure_recommendations.csv        # only when a required check fails
   run_manifest.txt
 

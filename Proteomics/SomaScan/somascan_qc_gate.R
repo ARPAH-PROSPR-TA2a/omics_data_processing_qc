@@ -152,8 +152,12 @@ run_qc_checks <- function(dat, config, id_map = NULL) {
     time_col <- as.character(ph$replicate_time_col)
     if (!all(c(subj_col, time_col) %in% names(dat))) {
       techrep_status <- "ERROR"
-      techrep_error <- paste0("Replicate columns not found in data: ",
-                              paste(setdiff(c(subj_col, time_col), names(dat)), collapse = ", "))
+      techrep_error <- paste0(
+        "Replicate columns missing from the working data: ",
+        paste(setdiff(c(subj_col, time_col), names(dat)), collapse = ", "),
+        ". These are read from the phenotype file (config$phenotype$pheno_file) ",
+        "via replicate_subject_col / replicate_time_col; check those names."
+      )
     } else if (!"PlateId" %in% names(dat)) {
       techrep_status <- "ERROR"
       techrep_error <- "Replicate QC requires a PlateId column, which is absent."

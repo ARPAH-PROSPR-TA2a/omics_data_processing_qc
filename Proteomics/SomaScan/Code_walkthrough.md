@@ -11,7 +11,7 @@ Technical notes for `Code/pipeline/`. Start with `README.md` for usage.
 | `output_paths.R` | `private_<study>` / `qc_share_<study>` tree, reset, CSV writers |
 | `somascan_io.R` | `read_adat`, assay-version detection, phenotype ingest, sex recode, exclusions |
 | `somascan_annotation.R` | SeqId → protein map + Entrez → ENSG → Uhlen tissue merge |
-| `somascan_imputation.R` | Olink-parity KNN imputation; zero-fill for absent clock proteins |
+| `somascan_imputation.R` | Olink-parity KNN imputation (analysis-ready, OrganAge RFU, Tanaka); zero-fill for absent clock proteins |
 | `somascan_tanaka.R` | Tanaka 76-protein clock: weight loading, SeqId mapping, scoring |
 | `somascan_qc_gate.R` | Fixed thresholds, gate table, worst-offender recommendations |
 | `somascan_qc_plots.R` | LOD / normalization / replicate plots, share-safe PCA plot builder |
@@ -55,9 +55,13 @@ OrganAge also accepts only those three.
 - Only samples with non-missing `Age` and `Sex_F`.
 - Metadata restricted to `SampleId`, `Age`, `Sex_F`: `add_data()` calls
   `.dropna()` across metadata + proteins, so extra columns would drop samples.
-- Analytes with any missing or non-positive value are dropped (and reported) so
-  `add_data()` does not drop whole samples. The per-organ coverage table shows
-  whether an organ lost a required model protein.
+- Non-finite or non-positive RFU cells are KNN-imputed in log2 space (`k = 10`,
+  z-scored columns, inverse-distance weighted) and back-transformed to RFU;
+  observed values are preserved exactly. This is the same method as the
+  analysis-ready matrix.
+- Analytes with **no** observed value at all cannot be imputed and are dropped
+  (and reported) so `add_data()` does not drop whole samples. The per-organ
+  coverage table shows whether an organ lost a required model protein.
 
 ## QC gate mechanics
 
