@@ -34,6 +34,7 @@ source(file.path(script_dir, "output_paths.R"))
 source(file.path(script_dir, "olink_sample_qc.R"))
 source(file.path(script_dir, "olink_calculate_pca.R"))
 source(file.path(script_dir, "olink_pca_plots.R"))
+source(file.path(script_dir, "olink_annotation.R"))
 source(file.path(script_dir, "clock_preprocess.R"))
 source(file.path(script_dir, "clock_utils.R"))
 source(file.path(script_dir, "clock_module.R"))
@@ -402,11 +403,20 @@ analysis_ready_file <- write_matrix_csv(
 cat("Analysis-ready dataset (PRIVATE, DO NOT SHARE):", analysis_ready_file, "\n")
 
 protein_meta <- build_protein_metadata(df, olink_id_col, protein_metadata_cols)
+annotations_dir <- file.path(script_dir, "annotations")
+protein_meta <- build_olink_annotation(protein_meta, annotations_dir)
 protein_meta_file <- write_df(
   protein_meta,
   file.path(paths$share_protein_metadata, cdp_filename(paths, "olink_protein_metadata.csv"))
 )
+protein_meta_cov_file <- write_df(
+  annotation_coverage(protein_meta),
+  file.path(paths$share_protein_metadata, cdp_filename(paths, "olink_protein_metadata_coverage.csv"))
+)
 cat("Protein/analyte metadata (shareable):", protein_meta_file, "\n")
+cat("Protein/analyte annotation coverage:", protein_meta_cov_file, "\n")
+cat("  enriched_tissue annotated:",
+    sum(protein_meta$tissue_annotation_status == "annotated"), "of", nrow(protein_meta), "\n")
 
 # ==============================================================================
 # STEP 5: Proteomic clocks (optional, pretrained; private/quarantined)
@@ -416,7 +426,6 @@ clock_run <- NULL
 if (run_clocks) {
   cat("\n=== Step 5: Proteomic clocks (pretrained) ===\n")
   cat("Per-sample clock results stay PRIVATE; ID-free summaries/plots go to clock_info.\n")
-  repo_root <- normalizePath(file.path(script_dir, "..", ".."), winslash = "/", mustWork = FALSE)
   clock_run <- tryCatch(
     run_clock_module(
       df_long = df,
@@ -430,7 +439,7 @@ if (run_clocks) {
       sample_type_col = sample_type_col,
       sample_type_keep = sample_type_keep,
       paths = paths,
-      repo_root = repo_root
+      pipeline_dir = script_dir
     ),
     error = function(e) {
       cat("Clock module failed:", conditionMessage(e), "\n")

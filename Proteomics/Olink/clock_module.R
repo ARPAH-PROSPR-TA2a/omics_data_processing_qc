@@ -19,8 +19,10 @@ clear_stale_clock_errors <- function(output_dir) {
   invisible(NULL)
 }
 
-get_clock_paths <- function(repo_root) {
-  base <- file.path(repo_root, "Code", "Olink_Clocks")
+get_clock_paths <- function(pipeline_dir) {
+  # All clock code/models/weights are vendored inside the pipeline folder so
+  # Code/pipeline/ is self-contained and can be copied as a single unit.
+  base <- file.path(pipeline_dir, "clocks")
   list(
     base = base,
     geominne = file.path(base, "code", "Geominne_OrganAging"),
@@ -549,10 +551,16 @@ run_clock_module <- function(df_long,
                              sample_type_col,
                              sample_type_keep,
                              paths,
-                             repo_root = getwd()) {
+                             pipeline_dir = NULL) {
 
   if (!requireNamespace("stats", quietly = TRUE)) NULL
-  asset_paths <- get_clock_paths(repo_root)
+  if (is.null(pipeline_dir) || !nzchar(pipeline_dir)) {
+    # Default: this file lives in Code/pipeline/, so pipeline_dir is its parent.
+    args_cmd <- commandArgs(trailingOnly = FALSE)
+    file_arg <- sub("^--file=", "", args_cmd[grep("^--file=", args_cmd)])
+    pipeline_dir <- if (length(file_arg) > 0) dirname(normalizePath(file_arg[1])) else getwd()
+  }
+  asset_paths <- get_clock_paths(pipeline_dir)
 
   clock_details_root <- paths$private_clock_details
   clock_imputation_root <- paths$private_clock_imputation_details
@@ -808,7 +816,7 @@ run_clock_module <- function(df_long,
     "ProtFI/ProtMort are scores, not ages. All estimates are exploratory QC",
     "outputs, not validated clinical measurements.",
     "",
-    "Provenance and citations: `Code/Olink_Clocks/SOURCES.md`."
+    "Provenance and citations: `clocks/SOURCES.md` (vendored inside this pipeline folder)."
   )
   clock_readme_file <- file.path(paths$private_analysis_ready, "Olink_clocks_README.md")
   writeLines(clock_readme, clock_readme_file)

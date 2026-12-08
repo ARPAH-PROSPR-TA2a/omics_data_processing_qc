@@ -17,14 +17,17 @@ Config-driven quality control pipeline for **long-format raw Olink proteomics da
    Both readers are detected automatically by the pipeline.
 4. For optional proteomic clocks, provide a Python environment with `pandas`, `numpy`,
    `scipy`, `scikit-learn`, and `xgboost` (ProtPhenoAge). Set `config$python_bin`
-   to that interpreter (e.g. `".venv-clocks/bin/python"`). Clock code/models are
-   vendored locally; no network access is needed at run time.
-5. Pipeline files (run from or reference the `Code/pipeline/` directory):
+   to that interpreter (e.g. `".venv-clocks/bin/python"`). Clock code/models/weights
+   and annotation references are vendored inside `pipeline/` (`clocks/`, `annotations/`);
+   no network access is needed at run time.
+5. Pipeline files (the whole `pipeline/` folder is self-contained and copy/pasteable):
    - `Main.R` (entry point)
    - `config.R` (run configuration template)
    - `output_paths.R` (trial-token-driven output tree and CDP filename helper)
-   - `olink_io_utils.R`, `olink_sample_qc.R`, `olink_calculate_pca.R`, `olink_pca_plots.R`
+   - `olink_io_utils.R`, `olink_sample_qc.R`, `olink_calculate_pca.R`, `olink_pca_plots.R`, `olink_annotation.R`
    - `clock_preprocess.R`, `clock_utils.R`, `clock_module.R` (optional pretrained proteomic clocks module)
+   - `annotations/` (Uhlen tissue-enrichment + UniProt/ENSG mapping CSVs + builder)
+   - `clocks/` (vendored clock code/models/weights + `SOURCES.md`)
 
 ## Supported input data
 
@@ -162,7 +165,7 @@ The remaining folders in `qc_share_<trial>/` are for inspection only and are **n
 |-----------|-------|
 | `sample_qc/` | `<trial>_olink_sample_qc_summary.csv`, `<trial>_olink_qc_per_sample.csv` |
 | `pca_info/` | `<trial>_olink_pca_summary.csv`, `<trial>_olink_pca_loadings.csv`, `<trial>_olink_pca_scores.csv` (**masked**), `<trial>_olink_variance_explained.csv`, `<trial>_olink_qc_plots/` |
-| `protein_metadata/` | `<trial>_olink_protein_metadata.csv` |
+| `protein_metadata/` | `<trial>_olink_protein_metadata.csv`, `<trial>_olink_protein_metadata_coverage.csv` |
 | `imputation_info/` | `<trial>_olink_imputation_summary.csv`, `<trial>_olink_imputed_proteins.csv`, `<trial>_olink_imputation_report.txt` (**no SampleIDs**) |
 | `clock_info/` | `<trial>_olink_clock_definitions.csv`, `<trial>_olink_clock_imputation_summary.csv`, `<trial>_olink_clock_summary.csv`, `<trial>_olink_clock_plots/` |
 
@@ -179,6 +182,36 @@ Optional PCA duplicates, metabolite-named count files, PCA-object exports, and c
 - `qc_details/clock_details/<clock>/` — `<clock>_clock_coverage_report.csv`, dropped-sample reports, Python logs, and any clock-labeled error/warning files.
 - `pca_details/Olink_pca_scores.csv` — real-ID PCA scores; `Olink_pca_object.rds` is the full PCA object when `save_full_pca_object = TRUE`.
 
+## Protein/analyte annotation (Uhlen tissue enrichment)
+
+The shareable protein metadata is enriched with organ-of-origin/tissue-enrichment
+information from the Uhlen tissue-enriched table (S2), matching the SomaScan
+pipeline convention.
+
+- **Join key (Olink):** `UniProt` (from the Olink export) is mapped to Ensembl
+  gene IDs (`ENSG_ID`) via a vendored `uniprot_to_ensembl.csv` crosswalk, then
+  ENSG is looked up in the vendored `uhlen_s2_tissue_enriched.csv`.
+- **Multi-UniProt rows:** underscore/comma/semicolon-separated UniProt IDs are
+  split and mapped; mapped ENSGs/tissues are reported as `|`-joined unique
+  values (deterministic order).
+- **Controls/missing:** `EXT/INC/AMP` control rows (or missing UniProt) are
+  labeled `control_or_missing_uniprot`.
+- **Added columns:** `ENSG_ID`, `Uhlen_description`, `Uhlen_display_name`,
+  `enriched_tissue`, `tissue_annotation_status`.
+- **Status values (explicit):** `annotated` (tissue-enriched match),
+  `not_tissue_enriched` (ENSG mapped but not in the Uhlen tissue-enriched set),
+  `no_ensg_mapping` (UniProt present but no ENSG mapping),
+  `control_or_missing_uniprot`.
+- **Coverage:** `protein_metadata/<trial>_olink_protein_metadata_coverage.csv`
+  reports counts per status.
+- **Vendored inputs (runtime reads CSVs only, no Bioconductor needed):**
+  `Code/pipeline/annotations/uhlen_s2_tissue_enriched.csv`,
+  `Code/pipeline/annotations/uniprot_to_ensembl.csv`. Regenerate with:
+  ```bash
+  Rscript Code/pipeline/annotations/build_annotation_inputs.R [source_xlsx]
+  ```
+  (requires `readxl`, `org.Hs.eg.db`, `AnnotationDbi`.)
+
 ## Analysis-ready imputation
 
 - Default: **ON**. Uses the same reusable KNN routine as clock preprocessing (`knn_impute_matrix`).
@@ -191,7 +224,8 @@ Optional PCA duplicates, metabolite-named count files, PCA-object exports, and c
 
 When `config$run_clocks = TRUE` and quantitative QC has **passed**, the pipeline runs pretrained clocks at the end of the run. No model training is performed.
 
-- **Assets and attribution:** clock code/assets are vendored locally under `Code/Olink_Clocks/` with provenance and citations in `Code/Olink_Clocks/SOURCES.md`. Retain all attributions/citations and comply with upstream license/terms (e.g. ProtPhenoAge upstream is CC BY-NC-ND 4.0).
+- **Self-contained package:** the `Code/pipeline/` folder contains all pipeline code plus vendored clock code/models/weights (`clocks/`) and annotation references (`annotations/`). Copy this folder into a repo/project and run `Rscript pipeline/Main.R pipeline/config.R` (or from inside the folder). No paths outside `pipeline/` are required for code/assets.
+- **Assets and attribution:** clock code/assets are vendored under `pipeline/clocks/` with provenance and citations in `pipeline/clocks/SOURCES.md`. Retain all attributions/citations and comply with upstream license/terms (e.g. ProtPhenoAge upstream is CC BY-NC-ND 4.0).
 - **Privacy:** final per-sample results and all supporting details stay private; ID-free definitions, summaries, and plots are written to `clock_info/`.
 - **Inputs:** uses the same eligible samples remaining after explicit exclusions as the analysis matrix (not just individually passing samples) and `config$clocks_value_col` (defaults to `config$value_col`; `NPX` or `PCNormalizedNPX`). Data are reshaped/filtered to samples × Assay matrices. Protein mapping comes from the input data or `config$protein_meta_file` when provided.
 - **Sample metadata (age-dependent clocks):** clocks needing age use `config$sample_meta_file` with **Sample ID + Age**, joined by Sample ID (`config$sample_meta_id_col`, defaults to `config$sample_col`; `config$sample_meta_age_col`, default `"Age"`). **No `subject_id` and no birth/sample dates** are required or used. Age-dependent: Geominne OrganAge, Kuo PAC, Garst ProtFI (ProtMort itself does not require age but is run in the same module). ProtPhenoAge does not need Age for prediction, but Age is joined when available to compute `protphenoage - Age`.

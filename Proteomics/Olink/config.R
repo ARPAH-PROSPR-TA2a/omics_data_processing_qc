@@ -69,7 +69,7 @@ config <- list(
   # Optional external protein/analyte mapping file (else derived from input data)
   protein_meta_file = NULL,
   clocks_value_col = NULL,          # defaults to config$value_col if NULL
-  # Per-clock toggles (set to TRUE to run; require assets in Code/Olink_Clocks)
+  # Per-clock toggles (set to TRUE to run; require assets in clocks/ vendored in this pipeline folder)
   clock_geominne_organage = FALSE,  # needs Age
   clock_kuo_pac = FALSE,            # needs Age
   clock_garst_protfi = FALSE,       # ProtFI needs Age; ProtMort does not

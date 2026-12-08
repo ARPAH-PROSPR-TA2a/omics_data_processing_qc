@@ -55,6 +55,14 @@ High-level flow (`Main.R`):
 - **`build_analysis_matrix_from_long()`:** builds the protein × sample matrix in memory from long assay/SAMPLE rows for all analysis-eligible samples, preserving `NA` cells for explicit imputation. Duplicate protein/sample pairs are averaged.
 - **`write_analysis_imputation_outputs()`:** reuses `knn_impute_matrix()` on the transposed matrix, returns the imputed matrix, and writes explicit files: shareable summary/protein list/report and private sample-level details. A protein missing in every sample falls back to protein median then cohort median, recorded in private details.
 
+### `olink_annotation.R` (Uhlen tissue-enrichment annotation)
+
+- **`load_olink_annotation_inputs()`:** reads vendored `uhlen_s2_tissue_enriched.csv` (ENSG-keyed) and `uniprot_to_ensembl.csv` (`UNIPROT -> ENSEMBL`), both under `Code/pipeline/annotations/`.
+- **`build_olink_annotation(meta_df)`:** enriches the protein metadata. UniProt values are split on `[_;, ]` (multi-UniProt Olink rows), control tokens (`EXT/INC/AMP`) are treated as missing, each UniProt is mapped to ENSG(s), and ENSGs are looked up in the Uhlen table.
+- **Output columns:** `ENSG_ID`, `Uhlen_description`, `Uhlen_display_name`, `enriched_tissue`, `tissue_annotation_status`.
+- **Statuses:** `annotated`, `not_tissue_enriched`, `no_ensg_mapping`, `control_or_missing_uniprot`.
+- **`annotation_coverage()`:** status-count summary written as `<trial>_olink_protein_metadata_coverage.csv`.
+
 ### `olink_sample_qc.R` (quantitative sample QC)
 
 1. Filter to configured assay rows with non-missing sample and value.
@@ -100,7 +108,7 @@ High-level flow (`Main.R`):
 
 #### `clock_module.R`
 
-Orchestrates configured clocks with vendored local assets under `Code/Olink_Clocks/` (see `SOURCES.md`). Runner functions return results plus QC/imputation objects; the orchestrator writes them to deterministic locations:
+Orchestrates configured clocks with vendored local assets under `pipeline/clocks/` (see `clocks/SOURCES.md`). The pipeline resolves clock assets relative to its own folder, so the whole `pipeline/` directory is self-contained. Runner functions return results plus QC/imputation objects; the orchestrator writes them to deterministic locations:
 
 - Final results: `analysis_ready/Olink_clocks.csv` (one combined file) plus `analysis_ready/Olink_clocks_README.md`; all non-key columns are prefixed with the clock key.
 - QC details: `qc_details/clock_details/<clock>/` (`<clock>_clock_coverage_report.csv`, clock-labeled dropped samples, Python log, error/warning files when present).
@@ -144,7 +152,7 @@ No zip file is produced. Optional PCA duplicates, metabolite-named count files, 
 
 - `sample_qc/<trial>_olink_sample_qc_summary.csv`, `<trial>_olink_qc_per_sample.csv` (masked IDs)
 - `pca_info/<trial>_olink_pca_summary.csv`, `<trial>_olink_variance_explained.csv`, `<trial>_olink_pca_loadings.csv`, `<trial>_olink_pca_scores.csv` (masked), `<trial>_olink_qc_plots/`
-- `protein_metadata/<trial>_olink_protein_metadata.csv`
+- `protein_metadata/<trial>_olink_protein_metadata.csv`, `<trial>_olink_protein_metadata_coverage.csv` (Uhlen tissue-enrichment annotation + coverage)
 - `imputation_info/<trial>_olink_imputation_summary.csv`, `<trial>_olink_imputed_proteins.csv`, `<trial>_olink_imputation_report.txt` (no SampleIDs)
 - `clock_info/<trial>_olink_clock_definitions.csv`, `<trial>_olink_clock_imputation_summary.csv`, `<trial>_olink_clock_summary.csv`, `<trial>_olink_clock_plots/` (Age and clock estimates only)
 
@@ -170,4 +178,4 @@ Protein/analyte metadata and ID-free summaries/plots are shareable; all subject-
 - R (>= 4.0)
 - `ggplot2` (plots), `tidyr` (pivoting)
 - `arrow` (recommended) or `nanoparquet` for `.parquet` inputs
-- Optional (clocks): `pkgload` recommended for loading vendored ProtBiom (Garst); Python 3 with `pandas`, `numpy`, `scipy`, `scikit-learn`, `xgboost` for ProtPhenoAge. Vendored pretrained assets and attributions are documented in `Code/Olink_Clocks/SOURCES.md`.
+- Optional (clocks): `pkgload` recommended for loading vendored ProtBiom (Garst); Python 3 with `pandas`, `numpy`, `scipy`, `scikit-learn`, `xgboost` for ProtPhenoAge. Vendored pretrained assets and attributions are documented in `pipeline/clocks/SOURCES.md`.
