@@ -222,7 +222,7 @@ write_private_qc <- function(qc, config, paths, id_map) {
 # ---------------------------------------------------------------------------
 # Shareable QC tables (masked; no subject-level columns)
 # ---------------------------------------------------------------------------
-write_share_qc <- function(qc, dat, config, paths, id_map) {
+write_share_qc <- function(qc, dat, config, paths, id_map, ai = NULL) {
   out <- list()
 
   # Gate summary
@@ -243,6 +243,30 @@ write_share_qc <- function(qc, dat, config, paths, id_map) {
     )
     p <- file.path(paths$share_qc_core, "lod_summary.csv")
     write_csv_safe(lod_summary, p); out <- c(out, p)
+
+    # LOD per analyte (share-safe: analyte IDs + LOD only, no sample data).
+    lod_vec <- qc$lod$lod_per_analyte
+    if (!is.null(lod_vec) && length(lod_vec) > 0 && !is.null(names(lod_vec))) {
+      apt <- names(lod_vec)
+      lod_df <- data.frame(
+        SeqId = sub("^seq\\.", "", apt),
+        AptName = apt,
+        LOD = as.numeric(lod_vec),
+        stringsAsFactors = FALSE
+      )
+      if (!is.null(ai) && all(c("SeqId", "AptName") %in% names(ai))) {
+        m <- match(lod_df$SeqId, as.character(ai$SeqId))
+        lod_df$AptName <- ifelse(is.na(m), lod_df$AptName,
+                                 as.character(ai$AptName)[m])
+      }
+      lod_df <- lod_df[order(suppressWarnings(as.numeric(lod_df$SeqId)),
+                             lod_df$SeqId, na.last = TRUE), , drop = FALSE]
+      assert_share_safe(lod_df, config, "LOD per-analyte table")
+      p <- file.path(paths$share_qc_core, "lod_per_analyte.csv")
+      write_csv_safe(lod_df, p); out <- c(out, p)
+      p <- file.path(paths$share_qc_core, "lod_per_analyte.rds")
+      saveRDS(lod_df, p); out <- c(out, p)
+    }
 
     ps <- qc$lod$per_sample
     ps$SampleId <- mask_values(ps$SampleId, id_map)

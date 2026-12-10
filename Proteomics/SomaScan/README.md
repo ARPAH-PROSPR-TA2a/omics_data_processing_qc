@@ -115,6 +115,7 @@ Output/private_<study_name>/            # subject-level data; DO NOT SHARE
 
 Output/qc_share_<study_name>/           # NO subject-level data
   qc_core/                              # aggregate + masked per-sample tables
+    lod_per_analyte.csv/.rds            # per-analyte LOD: SeqId, AptName, LOD
   qc_plots/                             # LOD, norm, techrep, PCA plots
   protein_metadata/
     <study>_analyte_annotation.csv

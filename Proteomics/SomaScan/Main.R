@@ -163,7 +163,7 @@ message("Running QC checks ...")
 qc <- run_qc_checks(dat, config, id_map)
 
 write_private_qc(qc, config, paths, id_map)
-write_share_qc(qc, dat, config, paths, id_map)
+write_share_qc(qc, dat, config, paths, id_map, ai)
 
 # Diagnostic plots
 save_qc_plot(plot_lod_pass_prop(qc$lod),
